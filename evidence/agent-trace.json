@@ -1,0 +1,64 @@
+{
+  "host": "Claude Code",
+  "model": "claude-sonnet-5-5",
+  "tool": "mcp__replayrekt__check_recovery",
+  "arguments": {
+    "hashes": [
+      "0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+      "0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+      "0xbb450229bf8eaf62d41e62b8d4e6495f1d952a10da0ef72bf048c376c56719e1"
+    ],
+    "recipient": "0xee009faf00cf54c1b4387829af7a8dc5f0c8c8c5",
+    "sender": "0xb66cd966670d962c227b3eaba30a872dbfb995db",
+    "claim_eth": "102012"
+  },
+  "response": {
+    "network": "Ethereum mainnet",
+    "scope": "Gross top-level ETH sent between the specified addresses in the supplied transactions only. Not a net balance, attribution of intent, proof of restitution or complete incident total.",
+    "recipient": "0xee009faf00cf54c1b4387829af7a8dc5f0c8c8c5",
+    "sender": "0xb66cd966670d962c227b3eaba30a872dbfb995db",
+    "nodes": [
+      "https://ethereum-rpc.publicnode.com",
+      "https://ethereum.public.blockpi.network/v1/rpc/public"
+    ],
+    "claim_eth": "102012",
+    "confirmed_subtotal_eth": "51000",
+    "delta_eth": "-51012",
+    "verdict": "mismatch",
+    "rows": [
+      {
+        "hash": "0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+        "source": "https://etherscan.io/tx/0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+        "block": 16905269,
+        "block_hash": "0xe68a5d3c5501010c615e2001316c025a1471fd931fa278f682e9df57c0fd48cc",
+        "index": 15,
+        "time_utc": "2023-03-25T15:08:23+00:00",
+        "sender": "0xb66cd966670d962c227b3eaba30a872dbfb995db",
+        "recipient": "0xee009faf00cf54c1b4387829af7a8dc5f0c8c8c5",
+        "wei": "51000000000000000000000",
+        "success": true,
+        "decision": "counted"
+      },
+      {
+        "hash": "0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+        "source": "https://etherscan.io/tx/0xb0308ee113c541e7c6f4623e833417524d68fd6267d23f43d9041f583c14343f",
+        "decision": "duplicate"
+      },
+      {
+        "hash": "0xbb450229bf8eaf62d41e62b8d4e6495f1d952a10da0ef72bf048c376c56719e1",
+        "source": "https://etherscan.io/tx/0xbb450229bf8eaf62d41e62b8d4e6495f1d952a10da0ef72bf048c376c56719e1",
+        "block": 16843124,
+        "block_hash": "0x31a7498eb46e06d773738fc0ec1f8322357390a37489e19e2d69f5870e7f3292",
+        "index": 110,
+        "time_utc": "2023-03-16T21:38:35+00:00",
+        "sender": "0x2af24e5575045a582d9c53febd48724473e67407",
+        "recipient": "0xee009faf00cf54c1b4387829af7a8dc5f0c8c8c5",
+        "wei": "12000000000000000000",
+        "success": true,
+        "decision": "different_sender"
+      }
+    ],
+    "sha256": "0ea8da5ec7b03c787be578184f014d968357248ac03b10e11fff9ffadb4963ae"
+  },
+  "editorial_answer": "**Decision: Reject the 102,012 ETH claim as written.** The cited transactions support only 51,000 ETH, which is 51,012 ETH less than claimed.\n\n**Reasons, in citation order**\n1. `0xb030…343f` is confirmed and counted. It is a successful top-level transfer of 51,000 ETH from the claimed sender to the claimed recipient. It was in block 16905269 on 2023-03-25 15:08 UTC.\n2. The second `0xb030…343f` is a duplicate of the first. It adds nothing and must not be counted twice.\n3. `0xbb45…19e1` does not support the claim. It is a successful 12 ETH transfer to the recipient, but from a different sender (`0x2af2…7407`). It was in block 16843124 on 2023-03-16. It is excluded.\n\n**Precise scope**\n- The check covers only gross top-level ETH sent from the specified sender to the specified recipient in the supplied transactions on Ethereum mainnet. Two public RPC nodes were used.\n- It does not show a net balance, intent, restitution, or a complete incident total.\n- The result does not show that the true total is exactly 51,000 ETH. Other transactions may exist, but none were supplied or verified.\n- The 51,012 ETH gap is unsupported by these citations. I can't tell from this check whether other transactions would cover it.\n\n**Editor action:** Either revise the figure to 51,000 ETH, attributed to the single transaction `0xb030…343f`, or supply further transactions that match the sender and recipient. Remove the duplicate citation. Don't use `0xbb45…19e1` for this sender-to-recipient claim."
+}

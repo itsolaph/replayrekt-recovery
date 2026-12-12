@@ -1,6 +1,9 @@
 # ReplayRekt / Recovery
 
-Two news stories link the same payment. A third payment goes to the same treasury but comes from somebody else. What can an agent actually count?
+Agent description: [AGENT.md](AGENT.md). Saved agent trace: [evidence/agent-trace.json](evidence/agent-trace.json).
+Check the saved evidence offline with `python3 verify_capture.py`.
+
+Two news stories link the same payment. A separate payment goes to the same treasury but comes from somebody else. What can an agent actually count?
 
 `check_recovery` is a read-only MCP tool for an incident desk. Give it one sender, one recipient, a claimed amount of ETH and up to three cited transaction hashes. It returns an inclusion decision for every citation, an exact subtotal and a signed difference (subtotal minus claim). A missing or conflicting observation means **incomplete**, never an inferred zero or a verdict based on one source.
 
@@ -23,7 +26,7 @@ The client starts a fresh server over stdio, discovers the tool and calls it wit
 2. [Unchained](https://unchainedcrypto.com/euler-hacker-returns-51000-eth-to-protocol/) links the same transaction. Counting another 51,000 ETH would count the same payment twice.
 3. [The March 16 payment](https://etherscan.io/tx/0xbb450229bf8eaf62d41e62b8d4e6495f1d952a10da0ef72bf048c376c56719e1) moved 12 ETH to that recipient from a **different sender**. It falls outside this particular claim.
 
-The second command changes only the claim to the deliberately naive citation sum. It is a counterexample, not a figure asserted by either publisher. Inspect `rows` rather than asking a model to infer why the figures differ.
+The second demo invocation changes only the claim to the deliberately naive citation sum. It is a counterexample, not a figure asserted by either publisher. Inspect `rows` rather than asking a model to infer why the figures differ.
 
 ## Evidence boundary
 
