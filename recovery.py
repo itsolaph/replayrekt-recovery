@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import json
 import re
+from collections import namedtuple
 from datetime import UTC, datetime
 
 import httpx
@@ -12,6 +13,8 @@ from mcp.types import ToolAnnotations
 
 NODES = ("https://ethereum-rpc.publicnode.com", "https://ethereum.public.blockpi.network/v1/rpc/public")
 UNIT = 10**18
+DEADLINE = 14  # seconds per observation, retries included
+LIMIT = 2_000_000  # bytes per response
 HASH = re.compile(r"0x[0-9a-fA-F]{64}")
 ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 MONEY = re.compile(r"(0|[1-9][0-9]{0,59})(?:\.([0-9]{1,18}))?")
@@ -40,38 +43,96 @@ def quantity(text):
     return int(text, 16)
 
 
+class Fail(Exception):
+    """An observation problem. Carries only a fixed reason code, never provider text."""
+
+    def __init__(self, reason, retry=None, kind="unavailable", digest=None):
+        super().__init__(reason)
+        self.reason, self.retry, self.kind, self.digest = reason, retry, kind, digest
+
+
+# kind: "unavailable" or "unsupported". digest: internal fingerprint of the validated fields behind an
+# unsupported label, so the same reason over different data compares unequal. Never reported.
+Gap = namedtuple("Gap", "kind reason digest", defaults=(None,))
+
+
 async def rpc(client, node, method, params):
-    # Public endpoints throttle bursts. Pace each provider within a batch.
+    # Public endpoints throttle bursts. Pace each provider within a batch. At most one retry.
     await asyncio.sleep(0.8)
     for attempt in range(2):
         try:
             return await request_once(client, node, method, params)
-        except httpx.HTTPStatusError as exc:
-            if attempt or exc.response.status_code not in (429, 502, 503, 504):
+        except Fail as exc:
+            if attempt or exc.retry is None:
                 raise
-            if exc.response.status_code == 429:
-                delay = exc.response.headers.get("Retry-After", "3")
-                if not delay.isdigit() or int(delay) > 6:
-                    raise
-                await asyncio.sleep(max(2, int(delay)))
-        except httpx.TransportError:
-            if attempt:
-                raise
-        await asyncio.sleep(0.5)
+            await asyncio.sleep(exc.retry)
+
+
+def status_failure(response):
+    code = response.status_code
+    if code == 429:
+        wait = response.headers.get("Retry-After", "3")
+        short = wait.isascii() and wait.isdigit() and len(wait) <= 3 and int(wait) <= 6
+        return Fail("http_429", max(2, int(wait)) if short else None)
+    if 500 <= code < 600:
+        return Fail("http_5xx", 0.5 if code in (502, 503, 504) else None)
+    return Fail("http_4xx" if 400 <= code < 500 else "http_other")
+
+
+def unique(pairs):
+    out = dict(pairs)
+    if len(out) != len(pairs):
+        raise ValueError("duplicate key")
+    return out
+
+
+def no_constant(name):
+    raise ValueError(name)
 
 
 async def request_once(client, node, method, params):
     payload = {"jsonrpc": "2.0", "id": 1, "method": method, "params": params}
-    async with client.stream("POST", node, json=payload) as response:
-        response.raise_for_status()
-        raw = bytearray()
-        async for part in response.aiter_bytes(chunk_size=65536):
-            raw.extend(part)
-            if len(raw) > 2_000_000:
-                raise ValueError("response exceeds limit")
-    body = json.loads(raw)
-    if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or body.get("id") != 1 or "error" in body or body.get("result") is None:
-        raise ValueError("missing RPC result")
+    try:
+        async with client.stream("POST", node, json=payload, headers={"Accept-Encoding": "identity"}) as response:
+            if response.status_code != 200:
+                raise status_failure(response)
+            # Identity only: refuse any content coding (mixed lists included) before the body is consumed.
+            codings = [c.strip().lower() for v in response.headers.get_list("content-encoding") for c in v.split(",")]
+            if any(c not in ("", "identity") for c in codings):
+                raise Fail("invalid_response")
+            raw = bytearray()
+            if response.is_stream_consumed:
+                # Preloaded content (e.g. a mock transport): check the length before copying.
+                if len(response.content) > LIMIT:
+                    raise Fail("too_large")
+                raw.extend(response.content)
+            else:
+                async for part in response.aiter_raw(chunk_size=65536):
+                    if len(raw) + len(part) > LIMIT:
+                        raise Fail("too_large")
+                    raw.extend(part)
+    except httpx.TimeoutException:
+        raise Fail("timeout", 0.5) from None
+    except httpx.DecodingError:
+        raise Fail("invalid_response") from None
+    except (httpx.HTTPError, OSError):
+        raise Fail("transport", 0.5) from None
+    try:
+        body = json.loads(raw, object_pairs_hook=unique, parse_constant=no_constant)
+    except (ValueError, RecursionError):
+        raise Fail("invalid_response") from None
+    # The id must be the integer 1: bool and float spellings are rejected.
+    if not isinstance(body, dict) or body.get("jsonrpc") != "2.0" or type(body.get("id")) is not int or body["id"] != 1:
+        raise Fail("invalid_response")
+    if "error" in body:
+        # A JSON-RPC error object needs an integer code (bool rejected) and a string message.
+        error = body["error"]
+        valid = isinstance(error, dict) and type(error.get("code")) is int and isinstance(error.get("message"), str)
+        raise Fail("rpc_error" if valid and "result" not in body else "invalid_response")
+    if "result" not in body:
+        raise Fail("invalid_response")
+    if body["result"] is None:
+        raise Fail("not_found")
     return body["result"]
 
 
@@ -79,22 +140,42 @@ def normalize(key, tx, rc, block):
     # Anchor both objects to the same position in the canonical block.
     if not all(isinstance(obj, dict) for obj in (tx, rc, block)):
         raise ValueError("bad object")
-    if tx["hash"] != key or rc["transactionHash"] != key or quantity(tx["chainId"]) != 1:
+    if tx.get("hash") != key or rc.get("transactionHash") != key:
         raise ValueError("wrong identity")
     for k in ("blockHash", "blockNumber", "transactionIndex", "from", "to"):
         if tx[k] != rc[k]:
             raise ValueError("receipt mismatch")
-    if not ADDRESS.fullmatch(tx["from"]) or not ADDRESS.fullmatch(tx["to"]):
-        raise ValueError("unsupported address")
     height = quantity(tx["blockNumber"])
     if not HASH.fullmatch(tx["blockHash"]) or block["hash"] != tx["blockHash"] or quantity(block["number"]) != height:
         raise ValueError("wrong block")
     index = quantity(tx["transactionIndex"])
     if not isinstance(block["transactions"], list) or index >= len(block["transactions"]) or block["transactions"][index] != key:
         raise ValueError("bad inclusion")
-    if rc["status"] not in ("0x0", "0x1"):
+    # A present chain ID must be valid mainnet before any unsupported label.
+    if tx.get("chainId") is not None and quantity(tx["chainId"]) != 1:
+        raise ValueError("wrong identity")
+    # Validate every available field before classifying an unsupported shape.
+    if not ADDRESS.fullmatch(tx["from"]) or (tx["to"] is not None and not ADDRESS.fullmatch(tx["to"])):
+        raise ValueError("unsupported address")
+    if rc.get("status") is not None and rc["status"] not in ("0x0", "0x1"):
         raise ValueError("unsupported status")
-    when = datetime.fromtimestamp(quantity(block["timestamp"]), UTC).isoformat()
+    try:
+        when = datetime.fromtimestamp(quantity(block["timestamp"]), UTC).isoformat()
+    except OSError as exc:
+        raise ValueError("bad timestamp") from exc
+    wei = str(quantity(tx["value"]))
+    # Only an absent or null chainId and status normalize to the same None marker. A missing "to" is invalid
+    # (KeyError above); an explicit null "to" on both tx and receipt is contract creation.
+    fields = [height, tx["blockHash"].lower(), index, when, tx["from"].lower(), tx["to"] and tx["to"].lower(), wei]
+    fields += [tx.get("chainId") and quantity(tx["chainId"]), rc.get("status")]
+    digest = hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+    for reason, missing in (
+        ("missing_chain_id", tx.get("chainId") is None),
+        ("contract_creation", tx["to"] is None),
+        ("missing_status", rc.get("status") is None),
+    ):
+        if missing:
+            raise Fail(reason, kind="unsupported", digest=digest)
     return dict(
         block=height,
         block_hash=tx["blockHash"],
@@ -102,21 +183,26 @@ def normalize(key, tx, rc, block):
         time_utc=when,
         sender=tx["from"].lower(),
         recipient=tx["to"].lower(),
-        wei=str(quantity(tx["value"])),
+        wei=wei,
         success=rc["status"] == "0x1",
     )
 
 
 async def observe(client, node, key):
+    """Return a normalized row or a Gap with a fixed reason code."""
     try:
-        async with asyncio.timeout(14):
+        async with asyncio.timeout(DEADLINE):
             tx = await rpc(client, node, "eth_getTransactionByHash", [key])
             rc = await rpc(client, node, "eth_getTransactionReceipt", [key])
             quantity(tx["blockNumber"])
             block = await rpc(client, node, "eth_getBlockByNumber", [tx["blockNumber"], False])
             return normalize(key, tx, rc, block)
-    except (httpx.HTTPError, TimeoutError, ValueError, TypeError, KeyError, IndexError, OverflowError, OSError, RecursionError):
-        return None
+    except Fail as exc:
+        return Gap(exc.kind, exc.reason, exc.digest)
+    except TimeoutError:
+        return Gap("unavailable", "timeout")
+    except (ValueError, TypeError, KeyError, IndexError, OverflowError, RecursionError):
+        return Gap("unavailable", "invalid_data")
 
 
 async def collect(keys):
@@ -140,11 +226,25 @@ def reconcile(keys, recipient, sender, claim, views):
             row["decision"] = "duplicate"
             continue
         seen.add(k)
-        a, b = views[0][k], views[1][k]
-        if not a or not b or a != b:
+        # A view is a row, a Gap, or (legacy) None. A missing key or anything else is an unknown gap.
+        found = [v.get(k) if isinstance(v, dict) else None for v in views]
+        obs = [o if isinstance(o, (dict, Gap)) and o else Gap("unavailable", "unknown") for o in found]
+        gaps = [dict(node=n, reason=o.reason) for n, o in zip(NODES, obs, strict=True) if isinstance(o, Gap)]
+        if any(isinstance(o, Gap) and o.kind == "unavailable" for o in obs):
+            decision = "unavailable"
+        elif obs[0] != obs[1]:
+            decision = "disagreement"  # also the same unsupported reason over different validated fields
+        elif gaps:
+            decision = "unsupported"  # same unsupported reason and same validated fields (digest)
+        else:
+            decision = None
+        if decision:
             unresolved = True
-            row["decision"] = "unavailable" if not a or not b else "disagreement"
+            row["decision"] = decision
+            if gaps:
+                row["details"] = gaps
             continue
+        a = obs[0]
         row.update(a)
         if not a["success"]:
             reason = "reverted"

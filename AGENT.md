@@ -33,13 +33,19 @@ For the case above the tool returns:
 
 The result covers gross top-level native ETH sent from the given sender to the given recipient in the supplied transactions on Ethereum mainnet only, as agreed by two public RPC providers at the transaction's block. It is not a net balance, token or internal-transfer accounting, proof of intent or restitution, a finality check, or a complete incident total. A missing or conflicting observation yields `incomplete`, which is partial evidence and not a negative result. The tool does not sign, simulate or broadcast anything.
 
+## Unresolved rows and RPC failures
+
+A row is never guessed. `unavailable` (a provider gave nothing usable), `unsupported` (both providers agree on a clear unsupported shape: contract creation, missing chain ID, absent receipt status) and `disagreement` (conflicting evidence) all make the verdict `incomplete` with `delta_eth` null. `details` are present only when a gap occurs. Gap rows list one `{node, reason}` per affected provider; a `disagreement` between two ordinary conflicting rows (no gap) has no `details`. Each reason is a fixed code such as `http_429`, `timeout`, `transport`, `not_found`, `invalid_response`, `rpc_error`, `too_large` or `invalid_data`. The codes are listed in `README.md`. Report them as given and do not infer a cause beyond them. Do not call the tool in a tight loop on `http_429`: it already retries once within strict limits (at most 2 attempts per call, `Retry-After` honored only up to 6 s, 14 s per observation, 42 s nominal for three hashes, 55 s client timeout). Retry the whole check later.
+
 ## Check the saved capture
 
 `evidence/` holds saved reports and one agent trace. Verify them offline (standard library only, no network):
 
 ```sh
-python verify_capture.py
-python -m unittest -q test_capture
+python3 verify_capture.py
+python3 -m unittest -q test_capture
 ```
+
+Run every test, including the offline RPC failure tests, from the project environment: `.venv/bin/python -m unittest -q`.
 
 `verify_capture.py` recomputes the included subtotal, delta and verdict from per-row evidence in integer wei, and checks the trace identity, arguments and response against `case.json` with the claim overridden to `102012`. A pass shows the files are **internally consistent**. It is not **authenticity**: the `sha256` fields are unkeyed digests that anyone can recompute after editing, so they detect accidental corruption only. The check cannot show who produced the files or that the chain data is true. The trace's `editorial_answer` prose is not verified.
